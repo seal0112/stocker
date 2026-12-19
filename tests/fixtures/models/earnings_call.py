@@ -8,6 +8,7 @@ Architecture:
 import pytest
 from datetime import date, timedelta
 from app import db
+from app.ai_report.models import AiReport
 from app.earnings_call.models import EarningsCall
 
 FUTURE_MEETING_DATE = date.today() + timedelta(days=30)
@@ -68,4 +69,29 @@ def sample_earnings_call_list(sample_basic_info):
     ).filter(EarningsCall.meeting_date >= date(2023, 1, 1)).filter(
         EarningsCall.meeting_date < date(2024, 1, 1)
     ).delete()
+    db.session.commit()
+
+
+@pytest.fixture
+def make_earnings_call_report(test_app):
+    report_ids = []
+
+    def create(earnings_call, **fields):
+        report = AiReport(
+            report_type='earnings_call',
+            subject=earnings_call.stock_id,
+            ref_id=earnings_call.id,
+            period_start=earnings_call.meeting_date,
+            period_end=earnings_call.meeting_date,
+            prompt_name='earnings-call-summary',
+            **fields,
+        )
+        db.session.add(report)
+        db.session.commit()
+        report_ids.append(report.id)
+        return report
+
+    yield create
+
+    AiReport.query.filter(AiReport.id.in_(report_ids)).delete()
     db.session.commit()
