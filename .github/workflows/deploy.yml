@@ -2,7 +2,7 @@ name: Deploy
 
 on:
   workflow_run:
-    workflows: [Test]
+    workflows: [Stocker CI]
     types: [completed]
     branches: [master]
   workflow_dispatch:  # 允許手動觸發

@@ -1,6 +1,7 @@
 from datetime import datetime
 
 from .. import db
+from ..ai_api_key.models import AiApiKey
 
 
 class AiPrompt(db.Model):
@@ -25,7 +26,7 @@ class AiPrompt(db.Model):
     schedule_hour = db.Column(db.Integer)   # Taiwan time 0~23
     schedule_days_back = db.Column(db.Integer)
 
-    api_key = db.relationship('AiApiKey', lazy='joined')
+    api_key = db.relationship(AiApiKey, lazy='joined')
 
     __table_args__ = (
         db.UniqueConstraint('name', 'provider', name='uix_ai_prompt_name_provider'),
