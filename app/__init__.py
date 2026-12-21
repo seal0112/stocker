@@ -60,6 +60,7 @@ def create_app(config_name):
     RequestID(app)
     register_request_logging(app)
 
+    from app.agent import agent
     from app.basic_information import basic_information
     from app.income_sheet import income_sheet
     from app.balance_sheet import balance_sheet
@@ -81,6 +82,7 @@ def create_app(config_name):
     from app.ai_usage_report import ai_usage_report
     from app.ai_report import ai_report
 
+    app.register_blueprint(agent, url_prefix='/agent')
     app.register_blueprint(basic_information, url_prefix='/api/v0/basic_information')
     app.register_blueprint(income_sheet, url_prefix='/api/v0/income_sheet')
     app.register_blueprint(balance_sheet, url_prefix='/api/v0/balance_sheet')
