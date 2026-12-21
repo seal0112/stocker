@@ -3,7 +3,7 @@ import pytest
 from datetime import date, datetime, timedelta
 
 from app import db
-from app.earnings_call.models import EarningsCall, EarningsCallSummary
+from app.earnings_call.models import EarningsCall
 from app.earnings_call.earnings_call_services import EarningsCallService
 from app.models import Feed
 
@@ -125,37 +125,25 @@ class TestGetPendingEarningsCalls:
         ids = [e.id for e in pending]
         assert ec.id in ids
 
-    def test_completed_summary_excluded(self, test_app, ec):
-        summary = EarningsCallSummary(
-            earnings_call_id=ec.id,
-            stock_id=ec.stock_id,
+    def test_completed_summary_excluded(self, ec, make_earnings_call_report):
+        make_earnings_call_report(
+            ec,
             processing_status='completed'
         )
-        db.session.add(summary)
-        db.session.commit()
 
         pending = service.get_pending_earnings_calls(MEETING_DATE)
         ids = [e.id for e in pending]
         assert ec.id not in ids
 
-        EarningsCallSummary.query.filter_by(id=summary.id).delete()
-        db.session.commit()
-
-    def test_failed_summary_is_pending(self, test_app, ec):
-        summary = EarningsCallSummary(
-            earnings_call_id=ec.id,
-            stock_id=ec.stock_id,
+    def test_failed_summary_is_pending(self, ec, make_earnings_call_report):
+        make_earnings_call_report(
+            ec,
             processing_status='failed'
         )
-        db.session.add(summary)
-        db.session.commit()
 
         pending = service.get_pending_earnings_calls(MEETING_DATE)
         ids = [e.id for e in pending]
         assert ec.id in ids
-
-        EarningsCallSummary.query.filter_by(id=summary.id).delete()
-        db.session.commit()
 
     def test_different_date_excluded(self, test_app, ec):
         other_date = MEETING_DATE + timedelta(days=1)
@@ -166,14 +154,11 @@ class TestGetPendingEarningsCalls:
 
 class TestUpdateEarningsCallSummary:
 
-    def test_updates_scoring_fields(self, test_app, ec):
-        summary = EarningsCallSummary(
-            earnings_call_id=ec.id,
-            stock_id=ec.stock_id,
+    def test_updates_scoring_fields(self, ec, make_earnings_call_report):
+        make_earnings_call_report(
+            ec,
             processing_status='processing'
         )
-        db.session.add(summary)
-        db.session.commit()
 
         result = service.update_earnings_call_summary(ec.id, {
             'processing_status': 'completed',
@@ -188,13 +173,10 @@ class TestUpdateEarningsCallSummary:
         assert result.processing_status == 'completed'
         assert result.score == 4
         assert result.sentiment == 'Strong Buy'
-        assert result.impact_duration == 'Long'
-        assert result.source_reliability == 'Official'
-        assert result.reasoning == '測試評分依據'
-        assert isinstance(result.news_contributions, list)
-
-        EarningsCallSummary.query.filter_by(id=summary.id).delete()
-        db.session.commit()
+        assert result.key_points['impact_duration'] == 'Long'
+        assert result.key_points['source_reliability'] == 'Official'
+        assert result.summary == '測試評分依據'
+        assert isinstance(result.key_points['news_contributions'], list)
 
     def test_returns_none_when_not_found(self, test_app):
         result = service.update_earnings_call_summary(99999, {'score': 1})

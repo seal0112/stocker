@@ -4,36 +4,26 @@ import pytest
 from datetime import date, datetime, timedelta
 
 from app import db
-from app.earnings_call.models import EarningsCall, EarningsCallSummary
+from app.earnings_call.models import EarningsCall
+from app.ai_report.models import AiReport
 from app.models import Feed
 
 
 @pytest.fixture
-def earnings_call_summary(test_app, sample_earnings_call):
-    """Create an EarningsCallSummary for the sample earnings call."""
-    summary = EarningsCallSummary(
-        earnings_call_id=sample_earnings_call.id,
-        stock_id=sample_earnings_call.stock_id,
+def earnings_call_summary(sample_earnings_call, make_earnings_call_report):
+    return make_earnings_call_report(
+        sample_earnings_call,
         processing_status='completed',
-        capex='100億',
-        capex_industry='半導體',
-        outlook='正面展望',
-        concerns_and_risks='地緣政治風險',
         score=3,
         sentiment='Buy',
-        impact_duration='Long',
-        source_reliability='Official',
-        reasoning='官方確認長期資本支出計畫',
-        news_contributions=[{'feed_id': 1, 'title': '法說', 'score_delta': 3, 'key_insight': '利多'}],
-        source_feed_ids=[1, 2, 3]
+        summary='官方確認長期資本支出計畫',
+        key_points={
+            'capex': '100億',
+            'impact_duration': 'Long',
+            'source_reliability': 'Official',
+            'news_contributions': [{'feed_id': 1, 'score_delta': 3}],
+        },
     )
-    db.session.add(summary)
-    db.session.commit()
-
-    yield summary
-
-    EarningsCallSummary.query.filter_by(id=summary.id).delete()
-    db.session.commit()
 
 
 @pytest.fixture
@@ -206,135 +196,81 @@ class TestEarningsCallPending:
         assert len(data) == 0
 
 
-class TestEarningsCallSummaryApi:
-    """Tests for GET/POST/PUT /api/v0/earnings_call/<id>/summary"""
+class TestEarningsCallReportApi:
+    url = '/api/v0/ai_report'
 
-    def test_get_success(self, test_app, client, sample_earnings_call, earnings_call_summary):
-        """Should return the summary for an earnings call."""
-        ec_id = sample_earnings_call.id
-        response = client.get(f'/api/v0/earnings_call/{ec_id}/summary')
+    def test_get_success(self, authenticated_client, sample_earnings_call, earnings_call_summary):
+        response = authenticated_client.get(f'{self.url}/{earnings_call_summary.id}')
         assert response.status_code == 200
         data = response.get_json()
-        assert data['earnings_call_id'] == ec_id
+        assert data['ref_id'] == sample_earnings_call.id
         assert data['processing_status'] == 'completed'
-        assert data['capex'] == '100億'
         assert data['score'] == 3
         assert data['sentiment'] == 'Buy'
-        assert data['impact_duration'] == 'Long'
-        assert data['source_reliability'] == 'Official'
-        assert data['reasoning'] == '官方確認長期資本支出計畫'
-        assert isinstance(data['news_contributions'], list)
+        assert data['summary'] == '官方確認長期資本支出計畫'
+        assert data['key_points']['capex'] == '100億'
+        assert data['key_points']['impact_duration'] == 'Long'
+        assert data['key_points']['source_reliability'] == 'Official'
+        assert data['key_points']['news_contributions'] == [{'feed_id': 1, 'score_delta': 3}]
 
-    def test_get_404(self, test_app, client, sample_earnings_call):
-        """Should return 404 when no summary exists."""
-        ec_id = sample_earnings_call.id
-        response = client.get(f'/api/v0/earnings_call/{ec_id}/summary')
-        assert response.status_code == 404
+    def test_get_missing_report(self, authenticated_client):
+        assert authenticated_client.get(f'{self.url}/99999').status_code == 404
 
-    def test_get_404_ec_not_found(self, test_app, client):
-        """Should return 404 for non-existent earnings call."""
-        response = client.get('/api/v0/earnings_call/99999/summary')
-        assert response.status_code == 404
+    def test_get_requires_auth(self, client, earnings_call_summary):
+        assert client.get(f'{self.url}/{earnings_call_summary.id}').status_code == 401
 
-    def test_post_requires_admin_401(self, test_app, client, sample_earnings_call):
-        """POST without auth should return 401."""
-        ec_id = sample_earnings_call.id
-        response = client.post(f'/api/v0/earnings_call/{ec_id}/summary')
-        assert response.status_code == 401
+    def test_post_requires_auth(self, client, sample_earnings_call):
+        payload = {'report_type': 'earnings_call', 'ref_id': sample_earnings_call.id}
+        assert client.post(self.url, json=payload).status_code == 401
 
-    def test_post_requires_admin_403(self, test_app, authenticated_client, sample_earnings_call):
-        """POST with regular user should return 403."""
-        ec_id = sample_earnings_call.id
-        response = authenticated_client.post(f'/api/v0/earnings_call/{ec_id}/summary')
-        assert response.status_code == 403
-
-    def test_post_creates_pending_201(self, test_app, admin_authenticated_client, sample_earnings_call):
-        """POST by admin should create a pending summary record."""
-        ec_id = sample_earnings_call.id
-        response = admin_authenticated_client.post(f'/api/v0/earnings_call/{ec_id}/summary')
+    def test_post_creates_pending_report(self, authenticated_client, sample_earnings_call):
+        payload = {'report_type': 'earnings_call', 'ref_id': sample_earnings_call.id}
+        response = authenticated_client.post(self.url, json=payload)
         assert response.status_code == 201
         data = response.get_json()
-        assert data['earnings_call_id'] == ec_id
-        assert data['processing_status'] == 'pending'
+        try:
+            assert data['ref_id'] == sample_earnings_call.id
+            assert data['subject'] == sample_earnings_call.stock_id
+            assert data['period_start'] == data['period_end'] == sample_earnings_call.meeting_date.isoformat()
+            assert data['processing_status'] == 'pending'
+        finally:
+            AiReport.query.filter_by(id=data['id']).delete()
+            db.session.commit()
 
-        # Cleanup
-        EarningsCallSummary.query.filter_by(earnings_call_id=ec_id).delete()
-        db.session.commit()
+    def test_post_returns_existing_report(self, authenticated_client, sample_earnings_call, earnings_call_summary):
+        payload = {'report_type': 'earnings_call', 'ref_id': sample_earnings_call.id}
+        response = authenticated_client.post(self.url, json=payload)
+        assert response.status_code == 200
+        assert response.get_json()['id'] == earnings_call_summary.id
 
-    def test_post_returns_existing_idempotent(self, test_app, admin_authenticated_client, sample_earnings_call, earnings_call_summary):
-        """POST should return existing summary if one already exists (idempotent)."""
-        ec_id = sample_earnings_call.id
-        response = admin_authenticated_client.post(f'/api/v0/earnings_call/{ec_id}/summary')
-        assert response.status_code == 201
-        data = response.get_json()
-        assert data['id'] == earnings_call_summary.id
-
-    def test_post_404_ec_not_found(self, test_app, admin_authenticated_client):
-        """POST should return 404 when earnings call doesn't exist."""
-        response = admin_authenticated_client.post('/api/v0/earnings_call/99999/summary')
+    def test_post_missing_earnings_call(self, authenticated_client):
+        response = authenticated_client.post(self.url, json={'report_type': 'earnings_call', 'ref_id': 99999})
         assert response.status_code == 404
 
-    def test_put_success(self, test_app, authenticated_client, sample_earnings_call, earnings_call_summary):
-        """PUT should update summary with AI content."""
-        ec_id = sample_earnings_call.id
-        payload = {
-            'capex': '200億',
-            'outlook': '非常正面',
-            'processing_status': 'completed',
-            'score': 4,
-            'sentiment': 'Strong Buy',
-        }
+    def test_put_success(self, authenticated_client, earnings_call_summary):
         response = authenticated_client.put(
-            f'/api/v0/earnings_call/{ec_id}/summary',
-            data=json.dumps(payload),
-            content_type='application/json'
+            f'{self.url}/{earnings_call_summary.id}',
+            json={'capex': '200億', 'outlook': '非常正面', 'score': 4, 'sentiment': 'Strong Buy'},
         )
         assert response.status_code == 200
         data = response.get_json()
-        assert data['capex'] == '200億'
-        assert data['outlook'] == '非常正面'
+        assert data['key_points']['capex'] == '200億'
+        assert data['key_points']['outlook'] == '非常正面'
         assert data['score'] == 4
         assert data['sentiment'] == 'Strong Buy'
 
-    def test_put_404(self, test_app, authenticated_client, sample_earnings_call):
-        """PUT should return 404 when no summary exists."""
-        ec_id = sample_earnings_call.id
-        payload = {'capex': '100億'}
-        response = authenticated_client.put(
-            f'/api/v0/earnings_call/{ec_id}/summary',
-            data=json.dumps(payload),
-            content_type='application/json'
-        )
-        assert response.status_code == 404
+    def test_put_missing_report(self, authenticated_client):
+        assert authenticated_client.put(f'{self.url}/99999', json={'score': 1}).status_code == 404
 
-    def test_put_missing_body_400(self, test_app, authenticated_client, sample_earnings_call, earnings_call_summary):
-        """PUT with no body should return 400."""
-        ec_id = sample_earnings_call.id
+    @pytest.mark.parametrize('body', ['', 'not json'])
+    def test_put_invalid_body(self, authenticated_client, earnings_call_summary, body):
         response = authenticated_client.put(
-            f'/api/v0/earnings_call/{ec_id}/summary',
-            content_type='application/json'
+            f'{self.url}/{earnings_call_summary.id}', data=body, content_type='application/json',
         )
         assert response.status_code == 400
 
-    def test_put_invalid_json_400(self, test_app, authenticated_client, sample_earnings_call, earnings_call_summary):
-        """PUT with invalid JSON should return 400."""
-        ec_id = sample_earnings_call.id
-        response = authenticated_client.put(
-            f'/api/v0/earnings_call/{ec_id}/summary',
-            data='not json',
-            content_type='application/json'
-        )
-        assert response.status_code == 400
-
-    def test_put_unauthenticated_401(self, test_app, client, sample_earnings_call, earnings_call_summary):
-        """PUT without auth should return 401."""
-        ec_id = sample_earnings_call.id
-        response = client.put(
-            f'/api/v0/earnings_call/{ec_id}/summary',
-            data=json.dumps({'capex': '100億'}),
-            content_type='application/json'
-        )
-        assert response.status_code == 401
+    def test_put_requires_auth(self, client, earnings_call_summary):
+        assert client.put(f'{self.url}/{earnings_call_summary.id}', json={'score': 1}).status_code == 401
 
 
 class TestEarningsCallFeeds:
@@ -406,7 +342,7 @@ class TestEarningsCallBoundFeeds:
     """Tests for GET /api/v0/earnings_call/<id>/bound_feeds"""
 
     @pytest.fixture
-    def feed_with_contribution(self, test_app, sample_basic_info, sample_earnings_call):
+    def feed_with_contribution(self, test_app, sample_basic_info, sample_earnings_call, make_earnings_call_report):
         """Create two feeds and a summary whose news_contributions point to them."""
         meeting_dt = datetime.combine(sample_earnings_call.meeting_date, datetime.min.time())
 
@@ -429,23 +365,19 @@ class TestEarningsCallBoundFeeds:
         db.session.add_all([feed_a, feed_b])
         db.session.commit()
 
-        summary = EarningsCallSummary(
-            earnings_call_id=sample_earnings_call.id,
-            stock_id=sample_earnings_call.stock_id,
+        summary = make_earnings_call_report(
+            sample_earnings_call,
             processing_status='completed',
             score=2,
             sentiment='Buy',
-            news_contributions=[
+            key_points={'news_contributions': [
                 {'feed_id': feed_a.id, 'title': feed_a.title, 'score_delta': 3, 'key_insight': '長期利多'},
                 {'feed_id': feed_b.id, 'title': feed_b.title, 'score_delta': -1, 'key_insight': '短期壓力'},
-            ]
+            ]},
         )
-        db.session.add(summary)
-        db.session.commit()
 
         yield {'feed_a': feed_a, 'feed_b': feed_b, 'summary': summary}
 
-        EarningsCallSummary.query.filter_by(id=summary.id).delete()
         Feed.query.filter(Feed.id.in_([feed_a.id, feed_b.id])).delete()
         db.session.commit()
 
@@ -490,24 +422,14 @@ class TestEarningsCallBoundFeeds:
         assert response.status_code == 200
         assert response.get_json() == []
 
-    def test_empty_when_no_news_contributions(self, test_app, authenticated_client, sample_earnings_call):
+    def test_empty_when_no_news_contributions(self, authenticated_client, sample_earnings_call, make_earnings_call_report):
         """Should return empty list when summary has no news_contributions."""
-        summary = EarningsCallSummary(
-            earnings_call_id=sample_earnings_call.id,
-            stock_id=sample_earnings_call.stock_id,
-            processing_status='pending',
-            news_contributions=None
-        )
-        db.session.add(summary)
-        db.session.commit()
+        make_earnings_call_report(sample_earnings_call, processing_status='pending')
 
         ec_id = sample_earnings_call.id
         response = authenticated_client.get(f'/api/v0/earnings_call/{ec_id}/bound_feeds')
         assert response.status_code == 200
         assert response.get_json() == []
-
-        EarningsCallSummary.query.filter_by(id=summary.id).delete()
-        db.session.commit()
 
     def test_ec_not_found_404(self, test_app, authenticated_client):
         """Should return 404 for non-existent earnings call."""
